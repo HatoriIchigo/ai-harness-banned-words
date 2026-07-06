@@ -1,0 +1,38 @@
+# ai-harness-banned-words 設定ファイル
+# 配置先: <プロジェクトルート>/.claude/harness/config/ai-harness-banned-words.yml
+# 書き込み系ツール（Write / Edit / MultiEdit）の PostToolUse で、書き込んだファイルを検査し、
+# 禁止ワードに触れたら deny（exit 2）する。all は生テキスト、他カテゴリは tree-sitter の AST 解析による。
+
+# 検査エントリ。ファイルが pattern にマッチしたら（先頭優先）そのエントリを適用する。
+files:
+  - pattern: "src/main/python/**/*.py"
+    all:                       # ファイル内のどこにあっても弾く（生テキスト部分一致・全言語対象）
+      - word: fake
+        ignore_case: true      # 大文字小文字を区別しない（Fake / FAKE も弾く）
+      - word: mock
+        ignore_case: false     # 大文字小文字を区別する（mock のみ）
+    func_name:                 # 関数/メソッド名に含まれてはならない（AST 対応言語のみ）
+      - word: tmp
+    class_name:                # クラス相当名に含まれてはならない（AST 対応言語のみ）
+      - word: Temp
+    var_name:                  # 変数名に含まれてはならない（AST 対応言語のみ）
+      - word: secret
+    hardcode:                  # ハードコード値（文字列/数値リテラル）に含まれてはならない（AST 対応言語のみ）
+      - word: localhost
+      - word: "127.0.0.1"
+
+  - pattern: "scripts/**/*.ps1"
+    all:                       # PowerShell は grammar が無いため all（生テキスト）のみ有効
+      - word: fake
+        ignore_case: true
+
+# メモ:
+#   - 各カテゴリは { word, ignore_case } のリスト。ignore_case は省略時 false（区別する）。
+#   - 一致は部分一致。word=fake は fakeUser・UserFake・get_fake_data すべてに当たる。
+#     hardcode の word=localhost は "localhost:8080" に当たる。
+#   - all は生テキスト部分一致でコメント・文字列・コードすべてが対象（言語非依存）。
+#   - func_name/class_name/var_name/hardcode は AST 対応言語（C/C++・Java・Python・Rust・Go・TypeScript・bash）
+#     でのみ評価する。クラスの無い言語（C・Rust・Go・bash）では class_name は当たらない。
+#     PowerShell は grammar が無いため all のみ対象（他カテゴリは飛ばす）。
+#   - どの pattern にもマッチしないファイルは管理対象外（許可）。
+#   - 設定が不正／有効エントリ無しの場合はファイル書き込みを全 deny（フェイルクローズ）。
