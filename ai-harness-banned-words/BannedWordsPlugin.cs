@@ -27,6 +27,9 @@ public sealed class BannedWordsPlugin : PluginBase
 {
     public override string PluginName => "ai-harness-banned-words";
 
+    public override string Description =>
+        "禁止ワードを生テキストと AST（関数名・クラス名・変数名・定数）で検出する";
+
     public override IReadOnlyList<string> Events => new[] { "PostToolUse" };
 
     public override string ConfigName => "ai-harness-banned-words.yml";
