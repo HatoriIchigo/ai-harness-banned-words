@@ -1,0 +1,13 @@
+# ai-harness-banned-words 設定ファイル（有効化時に自動生成された雛形）。
+# 既定のエントリはどのファイルにもマッチしないプレースホルダ＝実質何も検査しません。
+# 検査するには pattern と各カテゴリ（all / func_name / class_name / var_name / hardcode）を
+# 実プロジェクトに合わせて書き換えてください。
+# （files を空にする、またはどのカテゴリも指定しないと有効エントリが無い＝フェイルクローズになります。）
+files:
+  - pattern: "__ai_harness_placeholder__/**/*.__disabled__"
+    all:
+      - word: "__ai_harness_never_match__"
+    # func_name:
+    #   - word: tmp
+    # hardcode:
+    #   - word: localhost
