@@ -55,9 +55,15 @@ files:
     all:
       - word: fake
         ignore_case: true
+
+fire:
+  gitignore: true
+  exclude:
+    - .git
+    - node_modules
 ```
 
-ファイルが `pattern` にマッチしたら（複数マッチは先頭優先）そのエントリの規則を適用する。
+ファイルが `pattern` にマッチしたら（複数マッチは先頭優先）そのエントリの規則を適用する。`fire` は能動スキャン専用の設定で、hook には影響しない（後述）。
 
 ## 判定フロー
 
@@ -70,6 +76,26 @@ files:
 - **フェイルクローズ**: `files` 未設定／有効エントリなし／カテゴリが `{word,...}` のリストでない／`word` 未設定／`ignore_case` が真偽でない／カテゴリを 1 つも持たないエントリ、があるとファイル書き込みを **全て deny**。エラー内容は reason に列挙される。
 - AST 非対応の言語（PowerShell 等）や拡張子（`.md` 等）でも `all` は評価される。AST カテゴリは対応言語でのみ評価され、非対応では静かに飛ばす（deny しない）。
 - テスト等を検査対象外にしたい場合は `pattern` に含めなければよい（3 で許可）。
+
+## 能動スキャン（`ai-harness-main --fire`）
+
+hook は書き込みごとに 1 ファイルを検査する。これに対し `--fire` はプロジェクトの**既存ツリー全体**を一括点検する。`pattern` に合致する全ファイルを検査し、禁止ワードに触れるファイルがあれば **exit 2**（検出）。適用する規則は hook と同じ（複数マッチは先頭優先）。
+
+hook のゲートではないため、exit 2 は書き込みの差し戻しではなく**スキャン結果のレポート**（CI 等で扱えるようコマンドの終了コードへ反映される）。設定が使用不可なら検査対象・禁止ワードを決められないため、hook と同じくフェイルクローズで exit 2。
+
+```yaml
+fire:
+  gitignore: true
+  exclude:
+    - .git
+    - node_modules
+```
+
+- `exclude` … 一致するディレクトリを**部分木ごと**枝刈りし、一致するファイルも走査から外す。`pattern` と同じ glob（`**` / `*` / `?`）。フルパスと各 `/` 区切りサフィックスに照合されるため、名前指定（`node_modules`）・パス指定（`.claude/harness`）・glob（`"**/dist"`）のいずれも書ける。
+- `gitignore` … `true` で、git が無視する（未追跡かつ ignore の）ファイル／ディレクトリも走査から外す。各階層の `.gitignore`・否定（`!`）・`core.excludesFile`・`.git/info/exclude` を尊重する（git に問い合わせる）。git 未導入・非リポジトリなら警告して無効化し、スキャンは継続。既定は `false`。
+- 走査対象は AST 対応言語に絞らない。`all` は言語非依存に効くため、PowerShell や `.md` でも `pattern` に合致すれば検査する（AST カテゴリのみ対応言語に限定）。
+- 読めないファイルは警告ログを出してスキップする（違反として扱わない）。AST 解析に失敗したファイルもエラーログを出して次へ進み、スキャン全体は止めない。
+- `fire` を省略すると「除外なし・gitignore 無効」で走査する。
 
 ## エンジン
 
@@ -104,8 +130,9 @@ ai-harness-banned-words/
 │   └── ai-harness-banned-words.yml   禁止ワードの定義（配置元）
 └── ai-harness-banned-words/
     ├── ai-harness-banned-words.csproj
-    ├── BannedWordsPlugin.cs          PostToolUse の発火・判定・reason 生成
+    ├── BannedWordsPlugin.cs          PostToolUse の発火・能動スキャン・判定・reason 生成
     ├── BannedWordsConfig.cs          設定の解釈とバリデーション
     ├── NameCollector.cs              tree-sitter で名前・リテラルを収集
+    ├── FireScanner.cs                能動スキャンの走査（exclude / gitignore。他プラグインと同一）
     └── GlobMatcher.cs                ** 対応の glob 一致（他プラグインと同一）
 ```

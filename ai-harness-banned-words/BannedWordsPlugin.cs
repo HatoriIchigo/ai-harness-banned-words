@@ -22,6 +22,9 @@ namespace ai_harness_banned_words;
 ///
 /// all は言語に依らず動作する。func_name/class_name/var_name/hardcode は AST 対応言語
 /// （C/C++・Java・Python・Rust・Go・TypeScript・bash）でのみ評価し、非対応（PowerShell 等）では該当カテゴリを飛ばす。
+///
+/// hook とは別に、<c>ai-harness-main --fire</c> の能動スキャン（<see cref="Fire"/>）で既存ツリー全体を
+/// 一括点検できる。走査対象は設定の <c>fire.exclude</c>／<c>fire.gitignore</c> で絞る。
 /// </summary>
 public sealed class BannedWordsPlugin : PluginBase
 {
@@ -74,26 +77,17 @@ public sealed class BannedWordsPlugin : PluginBase
         {
             yield return LogEntry.Warning($"設定が使用不可のため deny（フェイルクローズ）: {filePath}");
             result.ExitCode = 2;
-            result.Reason = BuildConfigErrorReason(config.Errors);
+            result.Reason = BuildConfigErrorReason(config.Errors, "ファイルの書き込みをブロックしました");
             yield break;
         }
 
         // 2. 先頭でマッチした pattern の規則を適用。
-        FileEntry? matched = null;
-        foreach (var entry in config.Entries)
-        {
-            if (GlobMatcher.IsMatch(entry.Pattern, filePath))
-            {
-                matched = entry;
-                break;
-            }
-        }
-        if (matched is null)
+        var rule = MatchRule(config, filePath);
+        if (rule is null)
         {
             yield return LogEntry.Debug($"どの pattern にもマッチせず対象外: {filePath}");
             yield break;
         }
-        var rule = matched;
 
         string? source = null;
         string? readError = null;
@@ -111,43 +105,13 @@ public sealed class BannedWordsPlugin : PluginBase
             yield break;
         }
 
-        var violations = new List<string>();
-
-        // all: 生テキスト部分一致（言語非依存）。
-        foreach (var bw in rule.All)
+        var inspection = Inspect(filePath, source!, rule);
+        if (inspection.Error is { } analyzeError)
         {
-            var line = FindLine(source!, bw.Word, bw.IgnoreCase);
-            if (line > 0)
-            {
-                violations.Add($"禁止ワード '{bw.Word}' がファイル内に存在（{line} 行目, all）");
-            }
+            yield return LogEntry.Error(analyzeError);
+            yield break;
         }
-
-        // AST カテゴリ: 対応言語のみ。
-        if (rule.HasAstCategory && NameCollector.TryGetLanguageId(filePath, out var languageId))
-        {
-            SymbolInfo info;
-            string? analyzeError = null;
-            try
-            {
-                info = NameCollector.Collect(languageId, source!);
-            }
-            catch (Exception e)
-            {
-                analyzeError = $"AST 解析に失敗（{languageId}）: {filePath} ({e.GetType().Name}: {e.Message})";
-                info = new SymbolInfo();
-            }
-            if (analyzeError is not null)
-            {
-                yield return LogEntry.Error(analyzeError);
-                yield break;
-            }
-
-            CheckSymbols(rule.FuncName, info.FuncNames, "関数名", violations);
-            CheckSymbols(rule.ClassName, info.ClassNames, "クラス名", violations);
-            CheckSymbols(rule.VarName, info.VarNames, "変数名", violations);
-            CheckHardcode(rule.Hardcode, info.Hardcodes, violations);
-        }
+        var violations = inspection.Violations;
 
         if (violations.Count == 0)
         {
@@ -161,6 +125,194 @@ public sealed class BannedWordsPlugin : PluginBase
         }
         result.ExitCode = 2;
         result.Reason = BuildViolationReason(filePath, violations);
+    }
+
+    /// <summary>
+    /// 能動スキャン。<c>ai-harness-main --fire</c> から起動され、<paramref name="projectRoot"/> 配下を走査して、
+    /// <c>files</c> の <c>pattern</c> に合致する全ファイルを検査し、禁止ワードに触れるものがあれば exit 2（検出）。
+    /// 走査対象は <c>fire.exclude</c>／<c>fire.gitignore</c> で絞る。
+    ///
+    /// hook（<see cref="Action"/>）が書き込みごとに 1 ファイルを検査するのに対し、こちらは既存ツリー全体を
+    /// 一括点検する。hook のゲートではないため、非 0 は「差し戻し」ではなく検出結果のレポート表示。
+    /// </summary>
+    public override IEnumerable<LogEntry> Fire(string projectRoot, PluginResult result)
+    {
+        var config = BannedWordsConfig.Parse(Config);
+
+        // 設定が使えなければ検査対象・禁止ワードを決められない（Action と同じフェイルクローズ）。
+        if (!config.IsUsable)
+        {
+            yield return LogEntry.Warning("設定が使用不可のためスキャンできない（フェイルクローズ）");
+            result.ExitCode = 2;
+            result.Reason = BuildConfigErrorReason(config.Errors, "スキャンできませんでした");
+            yield break;
+        }
+
+        var options = FireScanner.ReadOptions(Config);
+        yield return LogEntry.Info(
+            $"禁止ワードスキャン開始 root={projectRoot} 除外パターン=[{string.Join(", ", options.Exclude)}] gitignore={options.Gitignore}");
+
+        var scan = FireScanner.Collect(projectRoot, options);
+        if (scan.Warning is { } warning)
+        {
+            yield return LogEntry.Warning(warning);
+        }
+
+        var targets = SelectTargets(scan.Files, config);
+        yield return LogEntry.Debug($"検査対象ファイル数: {targets.Count}（走査 {scan.Files.Count} 件）");
+
+        var findings = new List<FileFinding>();
+        foreach (var target in targets)
+        {
+            string? source = null;
+            string? readError = null;
+            try
+            {
+                source = File.ReadAllText(target.Path);
+            }
+            catch (Exception e)
+            {
+                readError = $"ファイルを読めないため検査スキップ: {target.Path} ({e.GetType().Name})";
+            }
+            if (readError is not null)
+            {
+                yield return LogEntry.Warning(readError);
+                continue;
+            }
+
+            var inspection = Inspect(target.Path, source!, target.Rule);
+            if (inspection.Error is { } analyzeError)
+            {
+                // 1 ファイルの解析失敗でスキャン全体を止めない（Action は書き込み 1 件のため中断する）。
+                yield return LogEntry.Error(analyzeError);
+                continue;
+            }
+            if (inspection.Violations.Count == 0)
+            {
+                continue;
+            }
+            yield return LogEntry.Warning($"禁止ワード規約違反 {inspection.Violations.Count} 件: {target.Path}");
+            findings.Add(new FileFinding(target.Path, inspection.Violations));
+        }
+
+        if (findings.Count == 0)
+        {
+            yield return LogEntry.Info("禁止ワードに触れるファイルは見つからない");
+            yield break; // ExitCode 0（許可）のまま
+        }
+
+        yield return LogEntry.Warning($"禁止ワードに触れるファイルを {findings.Count} 件検出");
+        result.ExitCode = 2;
+        result.Reason = BuildFireReason(findings);
+    }
+
+    /// <summary>
+    /// 走査したファイルから検査対象を選ぶ。pattern に合致するもの（複数マッチは先頭優先）だけを、
+    /// 適用する規則とともに残す。<c>all</c> が言語非依存で効くため、file-rules と違い AST 対応言語に絞らない
+    /// （AST カテゴリのみ <see cref="Inspect"/> 内で対応言語に限定して評価する）。
+    /// </summary>
+    private static List<FireTarget> SelectTargets(IReadOnlyList<string> files, BannedWordsConfig config)
+    {
+        var targets = new List<FireTarget>();
+        foreach (var file in files)
+        {
+            if (MatchRule(config, file) is { } rule)
+            {
+                targets.Add(new FireTarget(file, rule));
+            }
+        }
+        return targets;
+    }
+
+    /// <summary>pattern に合致する最初のエントリ（先頭優先）。合致しなければ null（管理対象外）。</summary>
+    private static FileEntry? MatchRule(BannedWordsConfig config, string filePath)
+    {
+        foreach (var entry in config.Entries)
+        {
+            if (GlobMatcher.IsMatch(entry.Pattern, filePath))
+            {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 1 ファイルを規則に照らして検査する。<c>all</c> は生テキスト部分一致で言語非依存に評価し、
+    /// AST カテゴリは対応言語のときだけ評価する。AST 解析に失敗したら <see cref="Inspection.Error"/> を返す
+    /// （その場合 <see cref="Inspection.Violations"/> は未確定として扱う）。
+    /// </summary>
+    private static Inspection Inspect(string filePath, string source, FileEntry rule)
+    {
+        var violations = new List<string>();
+
+        // all: 生テキスト部分一致（言語非依存）。
+        foreach (var bw in rule.All)
+        {
+            var line = FindLine(source, bw.Word, bw.IgnoreCase);
+            if (line > 0)
+            {
+                violations.Add($"禁止ワード '{bw.Word}' がファイル内に存在（{line} 行目, all）");
+            }
+        }
+
+        // AST カテゴリ: 対応言語のみ。
+        if (rule.HasAstCategory && NameCollector.TryGetLanguageId(filePath, out var languageId))
+        {
+            SymbolInfo info;
+            try
+            {
+                info = NameCollector.Collect(languageId, source);
+            }
+            catch (Exception e)
+            {
+                return new Inspection(
+                    violations, $"AST 解析に失敗（{languageId}）: {filePath} ({e.GetType().Name}: {e.Message})");
+            }
+
+            CheckSymbols(rule.FuncName, info.FuncNames, "関数名", violations);
+            CheckSymbols(rule.ClassName, info.ClassNames, "クラス名", violations);
+            CheckSymbols(rule.VarName, info.VarNames, "変数名", violations);
+            CheckHardcode(rule.Hardcode, info.Hardcodes, violations);
+        }
+        return new Inspection(violations, null);
+    }
+
+    /// <summary>検査 1 件の結果。<see cref="Error"/> が非 null なら解析に失敗し、違反を判定できていない。</summary>
+    private readonly record struct Inspection(IReadOnlyList<string> Violations, string? Error);
+
+    /// <summary>スキャンの検査対象 1 件（パス・適用する規則）。</summary>
+    private readonly record struct FireTarget(string Path, FileEntry Rule);
+
+    /// <summary>スキャンで違反が見つかったファイル 1 件。</summary>
+    private readonly record struct FileFinding(string Path, IReadOnlyList<string> Violations);
+
+    /// <summary>reason に列挙する違反ファイルの最大件数と、1 ファイルあたりの違反の最大件数。</summary>
+    private const int MaxReportedFiles = 50;
+    private const int MaxReportedPerFile = 5;
+
+    private static string BuildFireReason(IReadOnlyList<FileFinding> findings)
+    {
+        var sb = new StringBuilder();
+        sb.Append("禁止ワード規約に違反しているファイルが ").Append(findings.Count).Append(" 件あります:\n");
+        foreach (var finding in findings.Take(MaxReportedFiles))
+        {
+            sb.Append("- ").Append(finding.Path).Append('\n');
+            foreach (var violation in finding.Violations.Take(MaxReportedPerFile))
+            {
+                sb.Append("    - ").Append(violation).Append('\n');
+            }
+            if (finding.Violations.Count > MaxReportedPerFile)
+            {
+                sb.Append("    - …ほか ").Append(finding.Violations.Count - MaxReportedPerFile).Append(" 件\n");
+            }
+        }
+        if (findings.Count > MaxReportedFiles)
+        {
+            sb.Append("- …ほか ").Append(findings.Count - MaxReportedFiles).Append(" ファイル\n");
+        }
+        sb.Append("\n禁止ワードを取り除いてください。");
+        return sb.ToString();
     }
 
     /// <summary>シンボル名（func/class/var）に禁止ワードが部分一致するものを違反へ。</summary>
@@ -227,10 +379,14 @@ public sealed class BannedWordsPlugin : PluginBase
         return "'" + (oneLine.Length > 40 ? oneLine[..40] + "…" : oneLine) + "'";
     }
 
-    private static string BuildConfigErrorReason(IReadOnlyList<string> errors)
+    /// <summary>
+    /// 設定不正時の reason。hook（<see cref="Action"/>）は書き込みをブロックした旨、
+    /// 能動スキャン（<see cref="Fire"/>）は何もブロックしていないためスキャン不能の旨を伝える。
+    /// </summary>
+    private static string BuildConfigErrorReason(IReadOnlyList<string> errors, string consequence)
     {
         var sb = new StringBuilder();
-        sb.Append("ai-harness-banned-words の設定が不正なため、ファイルの書き込みをブロックしました（フェイルクローズ）。\n");
+        sb.Append("ai-harness-banned-words の設定が不正なため、").Append(consequence).Append("（フェイルクローズ）。\n");
         sb.Append("ai-harness-banned-words.yml を修正してください:\n- ");
         sb.Append(string.Join("\n- ", errors));
         return sb.ToString();
