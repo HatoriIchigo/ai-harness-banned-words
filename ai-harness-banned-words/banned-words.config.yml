@@ -4,6 +4,7 @@
 # 実プロジェクトに合わせて書き換えてください。
 # （files を空にする、またはどのカテゴリも指定しないと有効エントリが無い＝フェイルクローズになります。）
 files:
+  # pattern は複数書ける（リストにするといずれかに合致で適用＝OR）。1 つなら文字列でよい。
   - pattern: "__ai_harness_placeholder__/**/*.__disabled__"
     all:
       - word: "__ai_harness_never_match__"

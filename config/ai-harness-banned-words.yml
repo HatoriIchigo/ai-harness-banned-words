@@ -4,8 +4,12 @@
 # 禁止ワードに触れたら deny（exit 2）する。all は生テキスト、他カテゴリは tree-sitter の AST 解析による。
 
 # 検査エントリ。ファイルが pattern にマッチしたら（先頭優先）そのエントリを適用する。
+# pattern は複数書ける。リストにすると、いずれかに合致すればそのエントリの対象になる（OR）。
+# 1 つだけなら文字列でよい（下の PowerShell のエントリ）。
 files:
-  - pattern: "src/main/python/**/*.py"
+  - pattern:
+      - "src/main/python/**/*.py"
+      - "src/test/python/**/*.py"
     all:                       # ファイル内のどこにあっても弾く（生テキスト部分一致・全言語対象）
       - word: fake
         ignore_case: true      # 大文字小文字を区別しない（Fake / FAKE も弾く）
@@ -53,6 +57,7 @@ fire:
 #   - func_name/class_name/var_name/hardcode は AST 対応言語（C/C++・Java・Python・Rust・Go・TypeScript・bash）
 #     でのみ評価する。クラスの無い言語（C・Rust・Go・bash）では class_name は当たらない。
 #     PowerShell は grammar が無いため all のみ対象（他カテゴリは飛ばす）。
+#   - pattern をリストにした場合、空リスト・空要素は設定エラー（フェイルクローズ）。
 #   - どの pattern にもマッチしないファイルは管理対象外（許可）。
 #   - 設定が不正／有効エントリ無しの場合はファイル書き込みを全 deny（フェイルクローズ）。
 #   - fire は能動スキャン（--fire）専用。hook（書き込み時の検査）には影響しない。省略すると

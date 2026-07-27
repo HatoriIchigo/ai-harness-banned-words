@@ -20,6 +20,8 @@ namespace ai_harness_banned_words;
 ///   2. pattern にマッチ（先頭優先）  → all を生テキスト照合。AST 対応言語なら名前/値も照合。違反あれば deny
 ///   3. どの pattern にもマッチせず    → 許可（管理対象外）
 ///
+/// <c>pattern</c> は 1 エントリに複数書ける（リストにするといずれかに合致で対象＝OR）。
+///
 /// all は言語に依らず動作する。func_name/class_name/var_name/hardcode は AST 対応言語
 /// （C/C++・Java・Python・Rust・Go・TypeScript・bash）でのみ評価し、非対応（PowerShell 等）では該当カテゴリを飛ばす。
 ///
@@ -229,12 +231,25 @@ public sealed class BannedWordsPlugin : PluginBase
     {
         foreach (var entry in config.Entries)
         {
-            if (GlobMatcher.IsMatch(entry.Pattern, filePath))
+            if (MatchesAny(entry, filePath))
             {
                 return entry;
             }
         }
         return null;
+    }
+
+    /// <summary>エントリの <c>pattern</c> のいずれかに合致するか（OR）。</summary>
+    private static bool MatchesAny(FileEntry entry, string path)
+    {
+        foreach (var pattern in entry.Patterns)
+        {
+            if (GlobMatcher.IsMatch(pattern, path))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
